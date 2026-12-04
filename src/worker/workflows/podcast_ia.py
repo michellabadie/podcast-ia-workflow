@@ -102,12 +102,17 @@ async def write_script(data: _ScriptActivityInput) -> str:
 
 
 @workflows.activity(
-    name="podcast_ia.generate_audio",
+    name="podcast_ia.generate_and_publish",
     start_to_close_timeout=timedelta(minutes=10),
 )
-async def generate_audio(data: _AudioActivityInput) -> bytes:
-    """Synthesize the script to MP3 with the Voxtral TTS API."""
+async def generate_and_publish(data: _AudioActivityInput, title: str) -> _PublishedAudio:
+    """Synthesize the script to MP3 and publish it, returning only JSON-safe metadata.
+
+    Activity inputs and outputs must be JSON-serializable, so the MP3 bytes
+    stay inside this activity: they never cross the workflow boundary.
+    """
     import base64
+    import io
 
     from mistralai.workflows.plugins.mistralai import get_mistral_client
 
@@ -118,20 +123,7 @@ async def generate_audio(data: _AudioActivityInput) -> bytes:
         voice_id=data.voice_id,
         response_format="mp3",
     )
-    return base64.b64decode(response.audio_data)
-
-
-@workflows.activity(
-    name="podcast_ia.publish_audio",
-    start_to_close_timeout=timedelta(minutes=5),
-)
-async def publish_audio(audio: bytes, title: str) -> _PublishedAudio:
-    """Upload the MP3 to the Mistral Files API and return its signed URL."""
-    import io
-
-    from mistralai.workflows.plugins.mistralai import get_mistral_client
-
-    client = get_mistral_client()
+    audio = base64.b64decode(response.audio_data)
     buffer = io.BytesIO(audio)
     buffer.name = f"{title}.mp3"
     uploaded = await client.files.upload_async(
@@ -157,8 +149,9 @@ class PodcastIaWorkflow:
         if data.dry_run:
             return PodcastOutput(title=data.title, script=script)
 
-        audio = await generate_audio(_AudioActivityInput(script=script, voice_id=data.voice_id))
-        published = await publish_audio(audio, data.title)
+        published = await generate_and_publish(
+            _AudioActivityInput(script=script, voice_id=data.voice_id), data.title
+        )
         return PodcastOutput(
             title=data.title,
             script=script,

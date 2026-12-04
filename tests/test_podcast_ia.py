@@ -11,7 +11,7 @@ from datetime import timedelta
 import worker.workflows.podcast_ia as podcast_ia
 from worker.workflows.podcast_ia import PodcastIaWorkflow
 
-ACTIVITIES = [podcast_ia.write_script, podcast_ia.generate_audio, podcast_ia.publish_audio]
+ACTIVITIES = [podcast_ia.write_script, podcast_ia.generate_and_publish]
 
 
 async def test_dry_run_returns_script_without_audio(temporal_env) -> None:
