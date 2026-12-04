@@ -87,14 +87,9 @@ async def write_script(data: _ScriptActivityInput) -> str:
                     "pas de markdown, pas d'émojis, une intro qui salue l'auditeur et "
                     "annonce le sujet, une conclusion qui invite à la prochaine écoute, "
                     "et une durée cible de 3 à 4 minutes à l'oral. Reponds uniquement "
-                    "avec le script.
-
-"
-                    f"Titre du podcast : {data.title}
-
-"
-                    f"Notes d'actualité :
-{data.digest}"
+                    "avec le script.\n\n"
+                    f"Titre du podcast : {data.title}\n\n"
+                    f"Notes d'actualité :\n{data.digest}"
                 )
             )
         ],
@@ -120,9 +115,8 @@ async def write_script(data: _ScriptActivityInput) -> str:
 async def generate_and_publish(data: _AudioActivityInput, title: str) -> _PublishedAudio:
     """Synthesize the script to MP3 and publish it, returning only JSON-safe metadata.
 
-    Raw MP3 bytes cannot cross the workflow boundary, but a base64 string is
-    JSON-safe: when 'include_audio_b64' is set, the caller receives the audio
-    inline (a few MB of base64) in addition to the signed URL.
+    Activity inputs and outputs must be JSON-serializable, so the MP3 bytes
+    stay inside this activity: they never cross the workflow boundary.
     """
     import base64
     import io
