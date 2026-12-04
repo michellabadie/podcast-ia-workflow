@@ -1,0 +1,158 @@
+"""Podcast IA: turn a news digest into a ready-to-listen MP3 podcast.
+
+The workflow takes raw news notes (or a ready-made script), formats them as a
+natural French podcast script, synthesizes the audio with Voxtral TTS, and
+publishes the MP3 to the Mistral Files API, returning a signed URL.
+
+All network and SDK I/O lives in activities; the workflow only orchestrates.
+"""
+
+from datetime import timedelta
+
+import mistralai.workflows as workflows
+from mistralai.workflows.plugins.mistralai import (
+    ChatCompletionRequest,
+    UserMessage,
+    mistralai_chat_complete,
+)
+from pydantic import BaseModel, Field
+
+TTS_MODEL = "voxtral-mini-tts-3-0"
+SCRIPT_MODEL = "mistral-large-latest"
+DEFAULT_VOICE = "voice_592"  # Marie, French, Voxtral 3 preset
+
+
+class PodcastInput(BaseModel):
+    """Input of the podcast workflow.
+
+    Provide ``script`` to skip the writing step, or ``digest`` with raw news
+    notes that the model turns into a spoken-style script.
+    """
+
+    title: str = Field(default="Le Flash IA", description="Podcast title, spoken in the intro.")
+    digest: str = Field(default="", description="Raw news notes to format into a script.")
+    script: str = Field(default="", description="Ready-made script; skips the writing step.")
+    voice_id: str = Field(default=DEFAULT_VOICE, description="Voxtral voice ID.")
+    dry_run: bool = Field(default=False, description="Return the script without generating audio.")
+
+
+class PodcastOutput(BaseModel):
+    """Result of the podcast workflow."""
+
+    title: str
+    script: str
+    audio_url: str = ""
+    audio_file_id: str = ""
+    audio_size_bytes: int = 0
+
+
+class _ScriptActivityInput(BaseModel):
+    title: str
+    digest: str
+
+
+class _AudioActivityInput(BaseModel):
+    script: str
+    voice_id: str
+
+
+class _PublishedAudio(BaseModel):
+    url: str
+    file_id: str
+    size_bytes: int
+
+
+@workflows.activity(
+    name="podcast_ia.write_script",
+    start_to_close_timeout=timedelta(minutes=5),
+)
+async def write_script(data: _ScriptActivityInput) -> str:
+    """Turn raw news notes into a natural, spoken-style French podcast script."""
+    request = ChatCompletionRequest(
+        model=SCRIPT_MODEL,
+        messages=[
+            UserMessage(
+                content=(
+                    "Tu es un rédacteur de podcasts. Transforme les notes d'actualité "
+                    "ci-dessous en script de podcast en français, à lire à voix haute. "
+                    "Contraintes : un ton naturel et dynamique, des phrases courtes, "
+                    "pas d'en-têtes ni de listes à puces, pas de sigles non développés, "
+                    "pas de markdown, pas d'émojis, une intro qui salue l'auditeur et "
+                    "annonce le sujet, une conclusion qui invite à la prochaine écoute, "
+                    "et une durée cible de 3 à 4 minutes à l'oral. Reponds uniquement "
+                    "avec le script.\n\n"
+                    f"Titre du podcast : {data.title}\n\n"
+                    f"Notes d'actualité :\n{data.digest}"
+                )
+            )
+        ],
+    )
+    result = await mistralai_chat_complete(request)
+    return result.choices[0].message.content or ""
+
+
+@workflows.activity(
+    name="podcast_ia.generate_audio",
+    start_to_close_timeout=timedelta(minutes=10),
+)
+async def generate_audio(data: _AudioActivityInput) -> bytes:
+    """Synthesize the script to MP3 with the Voxtral TTS API."""
+    import base64
+
+    from mistralai.workflows.plugins.mistralai import get_mistral_client
+
+    client = get_mistral_client()
+    response = await client.audio.speech.complete_async(
+        model=TTS_MODEL,
+        input=data.script,
+        voice_id=data.voice_id,
+        response_format="mp3",
+    )
+    return base64.b64decode(response.audio_data)
+
+
+@workflows.activity(
+    name="podcast_ia.publish_audio",
+    start_to_close_timeout=timedelta(minutes=5),
+)
+async def publish_audio(audio: bytes, title: str) -> _PublishedAudio:
+    """Upload the MP3 to the Mistral Files API and return its signed URL."""
+    import io
+
+    from mistralai.workflows.plugins.mistralai import get_mistral_client
+
+    client = get_mistral_client()
+    buffer = io.BytesIO(audio)
+    buffer.name = f"{title}.mp3"
+    uploaded = await client.files.upload_async(
+        file={"content": buffer, "file_name": buffer.name},
+        purpose="audio",
+    )
+    signed = await client.files.get_signed_url_async(file_id=uploaded.id)
+    url = getattr(signed, "url", None) or getattr(signed, "signed_url", "") or str(signed)
+    return _PublishedAudio(url=url, file_id=uploaded.id, size_bytes=len(audio))
+
+
+@workflows.workflow.define(name="podcast_ia")
+class PodcastIaWorkflow:
+    @workflows.workflow.entrypoint
+    async def run(self, data: PodcastInput) -> PodcastOutput:
+        if data.script:
+            script = data.script
+        elif data.digest:
+            script = await write_script(_ScriptActivityInput(title=data.title, digest=data.digest))
+        else:
+            raise ValueError("Provide either 'digest' (raw news notes) or 'script'.")
+
+        if data.dry_run:
+            return PodcastOutput(title=data.title, script=script)
+
+        audio = await generate_audio(_AudioActivityInput(script=script, voice_id=data.voice_id))
+        published = await publish_audio(audio, data.title)
+        return PodcastOutput(
+            title=data.title,
+            script=script,
+            audio_url=published.url,
+            audio_file_id=published.file_id,
+            audio_size_bytes=published.size_bytes,
+        )

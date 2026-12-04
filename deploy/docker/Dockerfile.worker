@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+# Podcast IA worker image for a Mistral managed deployment.
+# The platform injects DEPLOYMENT_NAME, SERVER_URL and MISTRAL_SA_TOKEN_PATH;
+# the worker needs no API key.
+
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /app
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# Dependencies first so source changes do not bust the install layer.
+COPY pyproject.toml ./
+COPY src ./src
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --no-dev
+
+ENV PATH="/app/.venv/bin:${PATH}"
+
+# The image's command must start the worker.
+CMD ["python", "-m", "worker.entrypoints.worker"]
