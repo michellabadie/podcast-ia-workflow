@@ -34,6 +34,10 @@ class PodcastInput(BaseModel):
     script: str = Field(default="", description="Ready-made script; skips the writing step.")
     voice_id: str = Field(default=DEFAULT_VOICE, description="Voxtral voice ID.")
     dry_run: bool = Field(default=False, description="Return the script without generating audio.")
+    include_audio_b64: bool = Field(
+        default=False,
+        description="Also return the MP3 as a base64 string in 'audio_base64' so it can be attached to an email.",
+    )
 
 
 class PodcastOutput(BaseModel):
@@ -44,6 +48,7 @@ class PodcastOutput(BaseModel):
     audio_url: str = ""
     audio_file_id: str = ""
     audio_size_bytes: int = 0
+    audio_base64: str = ""
 
 
 class _ScriptActivityInput(BaseModel):
@@ -54,12 +59,14 @@ class _ScriptActivityInput(BaseModel):
 class _AudioActivityInput(BaseModel):
     script: str
     voice_id: str
+    include_audio_b64: bool = False
 
 
 class _PublishedAudio(BaseModel):
     url: str
     file_id: str
     size_bytes: int
+    audio_base64: str = ""
 
 
 @workflows.activity(
@@ -80,9 +87,14 @@ async def write_script(data: _ScriptActivityInput) -> str:
                     "pas de markdown, pas d'émojis, une intro qui salue l'auditeur et "
                     "annonce le sujet, une conclusion qui invite à la prochaine écoute, "
                     "et une durée cible de 3 à 4 minutes à l'oral. Reponds uniquement "
-                    "avec le script.\n\n"
-                    f"Titre du podcast : {data.title}\n\n"
-                    f"Notes d'actualité :\n{data.digest}"
+                    "avec le script.
+
+"
+                    f"Titre du podcast : {data.title}
+
+"
+                    f"Notes d'actualité :
+{data.digest}"
                 )
             )
         ],
@@ -108,8 +120,9 @@ async def write_script(data: _ScriptActivityInput) -> str:
 async def generate_and_publish(data: _AudioActivityInput, title: str) -> _PublishedAudio:
     """Synthesize the script to MP3 and publish it, returning only JSON-safe metadata.
 
-    Activity inputs and outputs must be JSON-serializable, so the MP3 bytes
-    stay inside this activity: they never cross the workflow boundary.
+    Raw MP3 bytes cannot cross the workflow boundary, but a base64 string is
+    JSON-safe: when 'include_audio_b64' is set, the caller receives the audio
+    inline (a few MB of base64) in addition to the signed URL.
     """
     import base64
     import io
@@ -133,6 +146,7 @@ async def generate_and_publish(data: _AudioActivityInput, title: str) -> _Publis
         response_format="mp3",
     )
     audio = base64.b64decode(response.audio_data)
+    audio_b64 = base64.b64encode(audio).decode("ascii") if data.include_audio_b64 else ""
     buffer = io.BytesIO(audio)
     buffer.name = f"{title}.mp3"
     uploaded = await client.files.upload_async(
@@ -141,7 +155,12 @@ async def generate_and_publish(data: _AudioActivityInput, title: str) -> _Publis
     )
     signed = await client.files.get_signed_url_async(file_id=uploaded.id)
     url = getattr(signed, "url", None) or getattr(signed, "signed_url", "") or str(signed)
-    return _PublishedAudio(url=url, file_id=uploaded.id, size_bytes=len(audio))
+    return _PublishedAudio(
+        url=url,
+        file_id=uploaded.id,
+        size_bytes=len(audio),
+        audio_base64=audio_b64,
+    )
 
 
 @workflows.workflow.define(name="podcast_ia")
@@ -159,7 +178,12 @@ class PodcastIaWorkflow:
             return PodcastOutput(title=data.title, script=script)
 
         published = await generate_and_publish(
-            _AudioActivityInput(script=script, voice_id=data.voice_id), data.title
+            _AudioActivityInput(
+                script=script,
+                voice_id=data.voice_id,
+                include_audio_b64=data.include_audio_b64,
+            ),
+            data.title,
         )
         return PodcastOutput(
             title=data.title,
@@ -167,4 +191,5 @@ class PodcastIaWorkflow:
             audio_url=published.url,
             audio_file_id=published.file_id,
             audio_size_bytes=published.size_bytes,
+            audio_base64=published.audio_base64,
         )
