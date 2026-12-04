@@ -113,10 +113,19 @@ async def generate_and_publish(data: _AudioActivityInput, title: str) -> _Publis
     """
     import base64
     import io
+    import os
 
     from mistralai.workflows.plugins.mistralai import get_mistral_client
 
-    client = get_mistral_client()
+    # The deployment's service account cannot write to the Files API, so use the
+    # workspace key when it is bound (secret "MISTRAL_API_KEY" -> PODCAST_API_KEY).
+    api_key = os.environ.get("PODCAST_API_KEY")
+    if api_key:
+        from mistralai.client import Mistral
+
+        client = Mistral(api_key=api_key)
+    else:
+        client = get_mistral_client()
     response = await client.audio.speech.complete_async(
         model=TTS_MODEL,
         input=data.script,
