@@ -88,7 +88,17 @@ async def write_script(data: _ScriptActivityInput) -> str:
         ],
     )
     result = await mistralai_chat_complete(request)
-    return result.choices[0].message.content or ""
+    content = result.choices[0].message.content
+    if isinstance(content, list):
+        # Content-block answers (e.g. reasoning models): join the text parts.
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            elif hasattr(block, "text") and isinstance(getattr(block, "text"), str):
+                parts.append(block.text)
+        content = "".join(parts)
+    return content if isinstance(content, str) else ""
 
 
 @workflows.activity(
